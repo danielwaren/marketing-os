@@ -159,14 +159,16 @@ export default function ConsentPage() {
 
                 <div className="flex flex-col gap-2 sm:flex-row-reverse">
                   <Button
-                    className="flex-1"
+                    size="lg"
+                    className="h-11 w-full sm:flex-1"
                     disabled={sending}
                     onClick={() => decide(true)}
                   >
                     Conectar
                   </Button>
                   <Button
-                    className="flex-1"
+                    size="lg"
+                    className="h-11 w-full sm:flex-1"
                     variant="outline"
                     disabled={sending}
                     onClick={() => decide(false)}
