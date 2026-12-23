@@ -269,12 +269,22 @@ export function InstagramPostPreview({
                   >
                     {publishing === "stories"
                       ? "Publicando historia..."
-                      : "Publicar historia"}
+                      : "Publicar historia ahora"}
                   </Button>
                 )}
 
                 {onSchedule && (
                   <PostScheduler
+                    initialValue={
+                      post.status === "scheduled"
+                        ? (post.scheduled_at ?? undefined)
+                        : undefined
+                    }
+                    label={
+                      post.status === "scheduled"
+                        ? "Cambiar hora"
+                        : "Programar"
+                    }
                     disabled={publishing !== null}
                     onSchedule={onSchedule}
                   />

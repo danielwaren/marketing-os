@@ -15,9 +15,18 @@ import { Separator } from "@/components/ui/separator";
 import { Logo } from "./Logo";
 import { NavItem } from "./NavItem";
 
+// En el teléfono el menú se abre desde el encabezado (ver Header).
 export function Sidebar() {
   return (
-    <aside className="flex h-screen w-72 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-5">
+    <aside className="sticky top-0 hidden h-screen w-72 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-5 lg:flex">
+      <SidebarContent />
+    </aside>
+  );
+}
+
+export function SidebarContent() {
+  return (
+    <>
       <Logo />
 
       <Separator className="my-6" />
@@ -96,6 +105,6 @@ export function Sidebar() {
           />
         </div>
       </nav>
-    </aside>
+    </>
   );
 }

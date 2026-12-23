@@ -4,25 +4,15 @@ import { PageHeader } from "@/components/common/PageHeader";
 import { EmptyState } from "@/components/common/EmptyState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 
 import { useConfirm } from "@/hooks/useConfirm";
 
 import { usePosts } from "../hooks/usePosts";
 import { PostForm } from "./PostForm";
 import { InstagramPostPreview } from "./InstagramPostPreview";
+import { PostListItem } from "./PostListItem";
 
 import { useDailyMenu } from "@/features/menu/hooks/useDailyMenu";
-import { MenuPhoto } from "@/features/menu/components/MenuPhoto";
-import { PostScheduler } from "@/features/calendar/components/PostScheduler";
 import { useInstagramConnection } from "@/features/instagram/hooks/useInstagramConnection";
 import {
   publishInstagramCarousel,
@@ -50,32 +40,89 @@ const platformLabels: Record<Post["platform"], string> = {
   whatsapp: "WhatsApp",
 };
 
-const statusLabels: Record<PostStatus, string> = {
-  draft: "Borrador",
-  scheduled: "Programada",
-  published: "Publicada",
-  failed: "Falló",
-};
-
-const statusStyles: Record<PostStatus, string> = {
-  draft: "bg-muted text-muted-foreground",
-  scheduled: "bg-warning/20 text-warning-foreground",
-  published: "bg-success/15 text-success",
-  failed: "bg-destructive/15 text-destructive",
-};
-
-type PostFilter = "all" | PostStatus;
-
 const postFilters: Array<{
-  value: PostFilter;
+  value: PostStatus;
   label: string;
+  empty: string;
 }> = [
-  { value: "all", label: "Todos" },
-  { value: "draft", label: "Borradores" },
-  { value: "scheduled", label: "Programados" },
-  { value: "published", label: "Publicados" },
-  { value: "failed", label: "Con fallos" },
+  {
+    value: "scheduled",
+    label: "Van a salir",
+    empty: "No hay nada programado.",
+  },
+  {
+    value: "draft",
+    label: "Borradores",
+    empty: "No hay borradores.",
+  },
+  {
+    value: "published",
+    label: "Publicadas",
+    empty: "Todavía no se ha publicado nada.",
+  },
+  {
+    value: "failed",
+    label: "Con fallos",
+    empty: "Ninguna publicación falló.",
+  },
 ];
+
+// Lo programado va por orden de salida; el resto, lo más nuevo primero.
+function comparePosts(a: Post, b: Post) {
+  if (a.status === "scheduled") {
+    return (a.scheduled_at ?? "").localeCompare(
+      b.scheduled_at ?? ""
+    );
+  }
+
+  return (b.published_at ?? b.created_at).localeCompare(
+    a.published_at ?? a.created_at
+  );
+}
+
+function getDayLabel(post: Post) {
+  if (post.status !== "scheduled") return "";
+  if (!post.scheduled_at) return "Sin fecha";
+
+  const date = new Date(post.scheduled_at);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+
+  const label = new Intl.DateTimeFormat("es-CL", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  })
+    .format(date)
+    .replace(",", "");
+
+  if (date.toDateString() === new Date().toDateString()) {
+    return `Hoy, ${label}`;
+  }
+
+  if (date.toDateString() === tomorrow.toDateString()) {
+    return `Mañana, ${label}`;
+  }
+
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function groupByDay(posts: Post[]) {
+  const groups: Array<{ label: string; posts: Post[] }> = [];
+
+  for (const post of posts) {
+    const label = getDayLabel(post);
+    const last = groups[groups.length - 1];
+
+    if (last?.label === label) {
+      last.posts.push(post);
+    } else {
+      groups.push({ label, posts: [post] });
+    }
+  }
+
+  return groups;
+}
 
 export default function PostsPage() {
   const {
@@ -111,7 +158,6 @@ export default function PostsPage() {
 
   const [publishFeedback, setPublishFeedback] =
     useState<{
-      postId: string;
       type: "success" | "error";
       message: string;
     } | null>(null);
@@ -138,7 +184,7 @@ export default function PostsPage() {
     useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] =
-    useState<PostFilter>("all");
+    useState<PostStatus | null>(null);
 
   const [searchQuery, setSearchQuery] =
     useState("");
@@ -168,6 +214,7 @@ export default function PostsPage() {
     if (!result?.error) {
       setCreating(false);
       setSuggestedFormat(null);
+      setStatusFilter("draft");
     }
   }
 
@@ -314,10 +361,23 @@ export default function PostsPage() {
   async function handleUnschedule(postId: string) {
     setUpdatingStatusPostId(postId);
 
-    await update(postId, {
+    const result = await update(postId, {
       status: "draft",
       scheduled_at: null,
     });
+
+    setPublishFeedback(
+      result.error
+        ? {
+            type: "error",
+            message:
+              "No se pudo quitar. Sigue programada; intenta de nuevo.",
+          }
+        : {
+            type: "success",
+            message: "Ya no se va a publicar. Quedó en Borradores.",
+          }
+    );
 
     setUpdatingStatusPostId(null);
   }
@@ -339,13 +399,11 @@ export default function PostsPage() {
 
     if (result.error) {
       setPublishFeedback({
-        postId: post.id,
         type: "error",
         message: result.error.message,
       });
     } else {
       setPublishFeedback({
-        postId: post.id,
         type: "success",
         message:
           mediaType === "stories"
@@ -416,13 +474,11 @@ export default function PostsPage() {
 
     if (result.error) {
       setPublishFeedback({
-        postId: post.id,
         type: "error",
         message: result.error.message,
       });
     } else {
       setPublishFeedback({
-        postId: post.id,
         type: "success",
         message: "Carrusel publicado en Instagram.",
       });
@@ -502,10 +558,18 @@ export default function PostsPage() {
     .trim()
     .toLocaleLowerCase("es-CL");
 
+  const countByStatus = (status: PostStatus) =>
+    posts.filter((post) => post.status === status).length;
+
+  const failedCount = countByStatus("failed");
+
+  // Sin elegir pestaña, se abre lo que va a salir.
+  const activeStatus: PostStatus =
+    statusFilter ??
+    (countByStatus("scheduled") > 0 ? "scheduled" : "draft");
+
   const filteredPosts = posts.filter((post) => {
-    const matchesStatus =
-      statusFilter === "all" ||
-      post.status === statusFilter;
+    const matchesStatus = post.status === activeStatus;
 
     const searchableContent = [
       post.title,
@@ -522,14 +586,14 @@ export default function PostsPage() {
       );
 
     return matchesStatus && matchesSearch;
-  });
+  }).sort(comparePosts);
 
   return (
     <div className="space-y-8">
 
       <PageHeader
         title="Publicaciones"
-        description="Administra tus borradores."
+        description="Lo que va a salir, tus borradores y lo que ya se publicó."
         actions={
           !creating && !editingPost && (
             <Button
@@ -593,27 +657,59 @@ export default function PostsPage() {
 
             <div
               className="flex flex-wrap gap-2"
+              role="group"
               aria-label="Filtrar publicaciones"
             >
-              {postFilters.map((filter) => (
+              {postFilters
+                .filter(
+                  (filter) =>
+                    filter.value !== "failed" ||
+                    failedCount > 0 ||
+                    activeStatus === "failed"
+                )
+                .map((filter) => (
                 <Button
                   key={filter.value}
-                  size="sm"
+                  aria-pressed={activeStatus === filter.value}
                   variant={
-                    statusFilter === filter.value
+                    activeStatus === filter.value
                       ? "default"
                       : "outline"
                   }
-                  onClick={() =>
-                    setStatusFilter(filter.value)
-                  }
+                  onClick={() => {
+                    setStatusFilter(filter.value);
+                    setPublishFeedback(null);
+                  }}
                 >
-                  {filter.label}
+                  {filter.label} ({countByStatus(filter.value)})
                 </Button>
               ))}
             </div>
+
+            {failedCount > 0 && activeStatus !== "failed" && (
+              <p className="text-sm font-medium text-destructive">
+                {failedCount === 1
+                  ? "Una publicación no salió."
+                  : `${failedCount} publicaciones no salieron.`}{" "}
+                {failedCount === 1 ? "Mírala" : "Míralas"} en «Con
+                fallos».
+              </p>
+            )}
           </div>
         )}
+
+      {publishFeedback && (
+        <p
+          role="status"
+          className={`text-sm font-medium ${
+            publishFeedback.type === "success"
+              ? "text-success"
+              : "text-destructive"
+          }`}
+        >
+          {publishFeedback.message}
+        </p>
+      )}
 
       {!creating && !editingPost &&
         posts.length === 0 && (
@@ -628,340 +724,76 @@ export default function PostsPage() {
         posts.length > 0 &&
         filteredPosts.length === 0 && (
           <EmptyState
-            title="No hay publicaciones"
-            description="No existen publicaciones que coincidan con la búsqueda o el filtro."
+            title={
+              normalizedSearchQuery
+                ? "Sin resultados"
+                : (postFilters.find(
+                    (filter) => filter.value === activeStatus
+                  )?.empty ?? "")
+            }
+            description={
+              normalizedSearchQuery
+                ? "Nada coincide con la búsqueda en esta pestaña."
+                : "Revisa las otras pestañas o crea una nueva."
+            }
           />
         )}
 
       {!creating &&
         !editingPost &&
         filteredPosts.length > 0 && (
-          <div className="grid gap-6 xl:grid-cols-2">
-            {filteredPosts.map((post) => {
-              const postPhoto = post.menu?.media ?? post.media;
-
-              return (
-              <Card
-                key={post.id}
-                className="gap-0 py-0 transition-shadow hover:shadow-md"
+          <div className="max-w-3xl space-y-6">
+            {groupByDay(filteredPosts).map((group) => (
+              <section
+                key={group.label}
+                className="space-y-3"
               >
-                <CardHeader className="border-b py-5">
-                  <CardTitle className="pr-4 text-lg">
-                    {post.title}
-                  </CardTitle>
+                {group.label && (
+                  <h2 className="font-heading text-base font-semibold">
+                    {group.label}
+                  </h2>
+                )}
 
-                  <CardDescription>
-                    {platformLabels[post.platform]}
-                    {" · "}
-                    {new Intl.DateTimeFormat(
-                      "es-CL",
-                      { dateStyle: "medium" }
-                    ).format(new Date(post.created_at))}
-                  </CardDescription>
-
-                  <CardAction>
-                    <span
-                      className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${statusStyles[post.status]}`}
-                    >
-                      {statusLabels[post.status]}
-                    </span>
-                  </CardAction>
-                </CardHeader>
-
-                <CardContent className="space-y-4 py-5">
-                  <p className="whitespace-pre-line leading-6 text-foreground/90">
-                    {post.content}
-                  </p>
-
-                  {postPhoto && (
-                    <MenuPhoto
-                      filePath={postPhoto.file_path}
-                    />
-                  )}
-                </CardContent>
-
-                <CardFooter className="flex-wrap justify-between gap-3">
-                  {post.status === "scheduled" ||
-                  post.status === "failed" ? (
-                    <div className="flex flex-col gap-2">
-                      <span className="text-sm text-muted-foreground">
-                        {post.status === "failed"
-                          ? "Estaba programada para"
-                          : "Programada para"}{" "}
-                        <span className="font-medium text-foreground">
-                          {post.scheduled_at
-                            ? new Intl.DateTimeFormat(
-                                "es-CL",
-                                {
-                                  dateStyle: "medium",
-                                  timeStyle: "short",
-                                }
-                              ).format(
-                                new Date(post.scheduled_at)
-                              )
-                            : "sin fecha"}
-                        </span>
-                      </span>
-
-                      {post.publish_error && (
-                        <span className="text-xs text-destructive">
-                          {post.status === "failed"
-                            ? "No se publicó"
-                            : "Falló el último intento"}
-                          : {post.publish_error}
-                        </span>
-                      )}
-
-                      {post.status === "failed" ? null : instagramConnected &&
-                      postPhoto ? (
-                        <span className="text-xs text-muted-foreground">
-                          Se publicará automáticamente en Instagram a esa hora.
-                        </span>
-                      ) : (
-                        <span className="text-xs text-warning-foreground">
-                          Conecta Instagram y agrega una foto para la publicación automática.
-                        </span>
-                      )}
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <PostScheduler
-                          initialValue={
-                            post.scheduled_at ?? undefined
-                          }
-                          label="Reprogramar"
-                          savingLabel="Reprogramando..."
-                          disabled={
-                            updatingStatusPostId === post.id ||
-                            deletingPostId === post.id ||
-                            duplicatingPostId === post.id
-                          }
-                          onSchedule={(scheduledAt) =>
-                            handleSchedule(
-                              post.id,
-                              scheduledAt
-                            )
-                          }
-                        />
-
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={
-                            updatingStatusPostId === post.id ||
-                            deletingPostId === post.id ||
-                            duplicatingPostId === post.id
-                          }
-                          onClick={() =>
-                            handleUnschedule(post.id)
-                          }
-                        >
-                          {post.status === "failed"
-                            ? "Volver a borrador"
-                            : "Cancelar programación"}
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label
-                        htmlFor={`post-status-${post.id}`}
-                        className="sr-only"
-                      >
-                        Estado
-                      </label>
-
-                      <select
-                        id={`post-status-${post.id}`}
-                        value={post.status}
-                        disabled={
-                          updatingStatusPostId === post.id ||
-                          deletingPostId === post.id ||
-                          duplicatingPostId === post.id
-                        }
-                        onChange={(event) =>
-                          handleStatusChange(
-                            post.id,
-                            event.target.value as PostStatus
-                          )
-                        }
-                        className="h-8 rounded-lg border bg-background px-2.5 text-sm"
-                      >
-                        <option value="draft">Borrador</option>
-                        <option value="published">Publicada</option>
-                      </select>
-
-                      {post.status === "draft" && (
-                        <PostScheduler
-                          disabled={
-                            updatingStatusPostId === post.id ||
-                            deletingPostId === post.id ||
-                            duplicatingPostId === post.id
-                          }
-                          onSchedule={(scheduledAt) =>
-                            handleSchedule(
-                              post.id,
-                              scheduledAt
-                            )
-                          }
-                        />
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-2">
-                    {instagramConnected &&
-                      post.platform === "instagram" &&
-                      post.format !== "story" &&
-                      postPhoto &&
-                      post.status !== "published" && (
-                        <Button
-                          disabled={
-                            publishing?.postId === post.id ||
-                            deletingPostId === post.id ||
-                            duplicatingPostId === post.id ||
-                            updatingStatusPostId === post.id
-                          }
-                          onClick={() =>
-                            handlePublish(post, "feed")
-                          }
-                        >
-                          {publishing?.postId === post.id &&
-                          publishing.mediaType === "feed"
-                            ? "Publicando..."
-                            : "Publicar en Instagram"}
-                        </Button>
-                      )}
-
-                    {instagramConnected &&
-                      post.platform === "instagram" &&
-                      (post.format !== "story" ||
-                        post.status !== "published") &&
-                      postPhoto && (
-                        <Button
-                          variant="outline"
-                          disabled={
-                            publishing?.postId === post.id ||
-                            deletingPostId === post.id ||
-                            duplicatingPostId === post.id ||
-                            updatingStatusPostId === post.id
-                          }
-                          onClick={() =>
-                            handlePublish(post, "stories")
-                          }
-                        >
-                          {publishing?.postId === post.id &&
-                          publishing.mediaType === "stories"
-                            ? "Publicando historia..."
-                            : "Publicar historia"}
-                        </Button>
-                      )}
-
-                    {instagramConnected &&
-                      post.platform === "instagram" &&
-                      post.format !== "story" &&
-                      post.status !== "published" && (
-                        <Button
-                          variant="outline"
-                          disabled={
-                            publishing?.postId === post.id ||
-                            deletingPostId === post.id ||
-                            duplicatingPostId === post.id ||
-                            updatingStatusPostId === post.id
-                          }
-                          onClick={() =>
-                            setCarouselPost(post)
-                          }
-                        >
-                          {publishing?.postId === post.id &&
-                          publishing.mediaType === "carousel"
-                            ? "Publicando carrusel..."
-                            : "Publicar carrusel"}
-                        </Button>
-                      )}
-
-                    {post.platform === "instagram" && (
-                      <Button
-                        variant="outline"
-                        disabled={
-                          deletingPostId === post.id ||
-                          duplicatingPostId === post.id ||
-                          updatingStatusPostId === post.id
-                        }
-                        onClick={() =>
-                          setPreviewPost(post)
-                        }
-                      >
-                        Vista previa
-                      </Button>
-                    )}
-
-                    <Button
-                      variant="secondary"
-                      disabled={
+                <ul className="space-y-3">
+                  {group.posts.map((post) => (
+                    <PostListItem
+                      key={post.id}
+                      post={post}
+                      instagramConnected={instagramConnected}
+                      busy={
+                        publishing?.postId === post.id ||
+                        updatingStatusPostId === post.id ||
                         deletingPostId === post.id ||
-                        duplicatingPostId === post.id ||
-                        updatingStatusPostId === post.id
+                        duplicatingPostId === post.id
                       }
-                      onClick={() =>
-                        handleDuplicate(post)
+                      publishing={
+                        publishing?.postId === post.id
                       }
-                    >
-                      {duplicatingPostId === post.id
-                        ? "Duplicando..."
-                        : "Duplicar"}
-                    </Button>
-
-                    {(post.status === "draft" ||
-                      post.status === "failed") && (
-                      <>
-                      <Button
-                        variant="outline"
-                        disabled={
-                          deletingPostId === post.id ||
-                          duplicatingPostId === post.id ||
-                          updatingStatusPostId === post.id
-                        }
-                        onClick={() =>
-                          setEditingPost(post)
-                        }
-                      >
-                        Editar
-                      </Button>
-
-                      <Button
-                        variant="destructive"
-                        disabled={
-                          deletingPostId === post.id ||
-                          duplicatingPostId === post.id ||
-                          updatingStatusPostId === post.id
-                        }
-                        onClick={() =>
-                          handleDelete(post)
-                        }
-                      >
-                        {deletingPostId === post.id
-                          ? "Eliminando..."
-                          : "Eliminar"}
-                      </Button>
-                      </>
-                    )}
-                  </div>
-
-                  {publishFeedback?.postId === post.id && (
-                    <p
-                      className={`w-full text-sm ${
-                        publishFeedback.type === "success"
-                          ? "text-success"
-                          : "text-destructive"
-                      }`}
-                    >
-                      {publishFeedback.message}
-                    </p>
-                  )}
-                </CardFooter>
-              </Card>
-              );
-            })}
+                      onPreview={() => setPreviewPost(post)}
+                      onSchedule={(scheduledAt) =>
+                        handleSchedule(post.id, scheduledAt)
+                      }
+                      onUnschedule={() =>
+                        handleUnschedule(post.id)
+                      }
+                      onPublish={(mediaType) =>
+                        handlePublish(post, mediaType)
+                      }
+                      onCarousel={() => setCarouselPost(post)}
+                      onEdit={() => setEditingPost(post)}
+                      onDuplicate={() => handleDuplicate(post)}
+                      onMarkPublished={() =>
+                        handleStatusChange(post.id, "published")
+                      }
+                      onMarkDraft={() =>
+                        handleStatusChange(post.id, "draft")
+                      }
+                      onDelete={() => handleDelete(post)}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
           </div>
         )}
 
@@ -986,7 +818,11 @@ export default function PostsPage() {
             : null
         }
         error={previewError}
-        onPublish={handlePreviewPublish}
+        onPublish={
+          previewPost?.status === "scheduled"
+            ? undefined
+            : handlePreviewPublish
+        }
         onSchedule={handlePreviewSchedule}
       />
 
