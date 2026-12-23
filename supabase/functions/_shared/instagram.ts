@@ -69,7 +69,7 @@ export async function createSignedImageUrl(
 
   if (!response.ok || !data.signedURL) {
     throw new Error(
-      "No fue posible generar el enlace de la imagen."
+      "No fue posible generar el enlace del archivo."
     );
   }
 
@@ -107,9 +107,14 @@ async function graphPost(
 
 async function waitForContainerReady(
   containerId: string,
-  accessToken: string
+  accessToken: string,
+  maxAttempts = 10
 ) {
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (
+    let attempt = 0;
+    attempt < maxAttempts;
+    attempt++
+  ) {
     const url = new URL(
       `${GRAPH_BASE}/${containerId}`
     );
@@ -135,7 +140,7 @@ async function waitForContainerReady(
       data.status_code === "EXPIRED"
     ) {
       throw new Error(
-        "Instagram no pudo procesar la imagen."
+        "Instagram no pudo procesar el archivo."
       );
     }
 
@@ -145,7 +150,7 @@ async function waitForContainerReady(
   }
 
   throw new Error(
-    "La imagen tardó demasiado en procesarse en Instagram."
+    "El archivo tardó demasiado en procesarse en Instagram."
   );
 }
 
@@ -355,6 +360,153 @@ export async function fetchPermalink(
 }
 
 export type InstagramMediaType = "feed" | "stories";
+
+const VIDEO_EXTENSIONS = /\.(mp4|mov|m4v)$/i;
+
+export function isVideoPath(filePath: string) {
+  return VIDEO_EXTENSIONS.test(filePath);
+}
+
+// Publica un video como historia. Instagram tarda más en procesar
+// videos que fotos, por eso espera hasta 100 segundos.
+export async function publishVideoStory(options: {
+  igUserId: string;
+  accessToken: string;
+  videoUrl: string;
+}) {
+  const containerId = await graphPost(
+    `${options.igUserId}/media`,
+    {
+      media_type: "STORIES",
+      video_url: options.videoUrl,
+      access_token: options.accessToken,
+    }
+  );
+
+  await waitForContainerReady(
+    containerId,
+    options.accessToken,
+    50
+  );
+
+  return graphPost(
+    `${options.igUserId}/media_publish`,
+    {
+      creation_id: containerId,
+      access_token: options.accessToken,
+    }
+  );
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// El token de Instagram dura unos 60 días y solo se puede renovar
+// mientras sigue vigente. Se renueva cuando le quedan menos de 30.
+export async function refreshExpiringTokens() {
+  const now = Date.now();
+  const url = new URL(
+    `${SUPABASE_URL}/rest/v1/instagram_connections`
+  );
+
+  url.searchParams.set(
+    "select",
+    "workspace_id,access_token"
+  );
+  url.searchParams.append(
+    "token_expires_at",
+    `gt.${new Date(now).toISOString()}`
+  );
+  url.searchParams.append(
+    "token_expires_at",
+    `lt.${new Date(now + 30 * DAY_MS).toISOString()}`
+  );
+
+  const response = await fetch(url, {
+    headers: restHeaders(),
+  });
+
+  if (!response.ok) {
+    return { refreshed: 0, failed: 1 };
+  }
+
+  const rows = await response.json() as Array<{
+    workspace_id: string;
+    access_token: string;
+  }>;
+
+  let refreshed = 0;
+  let failed = 0;
+
+  for (const row of rows) {
+    try {
+      const refreshUrl = new URL(
+        "https://graph.instagram.com/refresh_access_token"
+      );
+
+      refreshUrl.searchParams.set(
+        "grant_type",
+        "ig_refresh_token"
+      );
+      refreshUrl.searchParams.set(
+        "access_token",
+        row.access_token
+      );
+
+      const refreshResponse = await fetch(refreshUrl);
+      const data = await refreshResponse.json() as {
+        access_token?: string;
+        expires_in?: number;
+      };
+
+      if (
+        !refreshResponse.ok ||
+        !data.access_token ||
+        !data.expires_in
+      ) {
+        failed++;
+        continue;
+      }
+
+      const updateUrl = new URL(
+        `${SUPABASE_URL}/rest/v1/instagram_connections`
+      );
+
+      updateUrl.searchParams.set(
+        "workspace_id",
+        `eq.${row.workspace_id}`
+      );
+      // Si la cuenta se reconectó mientras tanto, no pisa el token nuevo.
+      updateUrl.searchParams.set(
+        "access_token",
+        `eq.${row.access_token}`
+      );
+
+      const updateResponse = await fetch(updateUrl, {
+        method: "PATCH",
+        headers: restHeaders({
+          Prefer: "return=minimal",
+        }),
+        body: JSON.stringify({
+          access_token: data.access_token,
+          token_expires_at: new Date(
+            Date.now() + data.expires_in * 1000
+          ).toISOString(),
+          updated_at: new Date().toISOString(),
+        }),
+      });
+
+      if (updateResponse.ok) {
+        refreshed++;
+      } else {
+        failed++;
+      }
+    } catch {
+      failed++;
+    }
+  }
+
+  return { refreshed, failed };
+}
 
 export async function publishImagePost(options: {
   igUserId: string;

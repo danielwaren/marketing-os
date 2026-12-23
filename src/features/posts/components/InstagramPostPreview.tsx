@@ -115,7 +115,7 @@ export function InstagramPostPreview({
               </div>
 
               {hasPhoto ? (
-                <div className="h-full [&_img]:mt-0 [&_img]:aspect-[9/16] [&_img]:h-full [&_img]:rounded-none">
+                <div className="h-full [&_img]:mt-0 [&_img]:aspect-[9/16] [&_img]:h-full [&_img]:rounded-none [&_video]:mt-0 [&_video]:h-full [&_video]:rounded-none">
                   <MenuPhoto
                     filePath={
                       (post.menu?.media ?? post.media)!

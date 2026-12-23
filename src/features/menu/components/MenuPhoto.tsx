@@ -27,6 +27,18 @@ export function MenuPhoto({ filePath }: Props) {
     return null;
   }
 
+  if (/\.(mp4|mov|m4v)$/i.test(filePath)) {
+    return (
+      <video
+        src={url}
+        controls
+        muted
+        playsInline
+        className="mt-4 h-64 w-full rounded-xl object-cover"
+      />
+    );
+  }
+
   return (
     <img
       src={url}

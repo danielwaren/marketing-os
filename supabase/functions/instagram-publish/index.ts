@@ -2,9 +2,11 @@ import {
   createSignedImageUrl,
   fetchPermalink,
   getConnection,
+  isVideoPath,
   markPostPublished,
   publishCarousel,
   publishImagePost,
+  publishVideoStory,
   restHeaders,
   SUPABASE_URL,
 } from "../_shared/instagram.ts";
@@ -87,6 +89,7 @@ interface PostRow {
   menu: {
     media: { file_path: string } | null;
   } | null;
+  media: { file_path: string } | null;
 }
 
 async function getOwnedPost(
@@ -131,7 +134,7 @@ async function getOwnedPost(
   );
   postUrl.searchParams.set(
     "select",
-    "id,content,platform,status,menu:menu_id(media:media_id(file_path))"
+    "id,content,platform,status,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
   );
 
   const postResponse = await fetch(postUrl, {
@@ -336,7 +339,9 @@ Deno.serve(async (request) => {
 
       await markPostPublished(post.id);
     } else {
-      const filePath = post.menu?.media?.file_path;
+      const filePath =
+        post.menu?.media?.file_path ??
+        post.media?.file_path;
 
       if (!filePath) {
         return jsonResponse(
@@ -348,17 +353,35 @@ Deno.serve(async (request) => {
         );
       }
 
-      const imageUrl = await createSignedImageUrl(
+      const isVideo = isVideoPath(filePath);
+
+      if (isVideo && mediaType !== "stories") {
+        return jsonResponse(
+          {
+            error:
+              "Por ahora los videos solo se pueden publicar como historia.",
+          },
+          400
+        );
+      }
+
+      const mediaUrl = await createSignedImageUrl(
         filePath
       );
 
-      mediaId = await publishImagePost({
-        igUserId: connection.ig_user_id,
-        accessToken: connection.access_token,
-        imageUrl,
-        caption: post.content,
-        mediaType,
-      });
+      mediaId = isVideo
+        ? await publishVideoStory({
+            igUserId: connection.ig_user_id,
+            accessToken: connection.access_token,
+            videoUrl: mediaUrl,
+          })
+        : await publishImagePost({
+            igUserId: connection.ig_user_id,
+            accessToken: connection.access_token,
+            imageUrl: mediaUrl,
+            caption: post.content,
+            mediaType,
+          });
 
       // Las historias son efímeras: no cambian el estado del post.
       if (mediaType === "feed") {
