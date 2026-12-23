@@ -1,5 +1,6 @@
-// Copia al banco de contenido un archivo ya subido a Metricool y, si se
-// pide, comprueba que Instagram lo acepta como historia SIN publicarlo.
+// Copia al banco de contenido un archivo ya subido a Metricool, o registra
+// un video subido con un enlace temporal, y, si se pide, comprueba que
+// Instagram lo acepta como historia SIN publicarlo.
 // Solo responde a quien tenga el secreto del cron.
 declare const Deno: {
   env: { get(name: string): string | undefined };
@@ -88,6 +89,7 @@ async function checkWithInstagram(
   }
 
   let status = "IN_PROGRESS";
+  let detail = status;
 
   for (
     let i = 0;
@@ -99,16 +101,100 @@ async function checkWithInstagram(
     const data = await (
       await fetch(
         `${GRAPH}/${container.id}?${new URLSearchParams({
-          fields: "status_code",
+          fields: "status_code,status",
           access_token: connection.access_token,
         })}`
       )
-    ).json() as { status_code?: string };
+    ).json() as {
+      status_code?: string;
+      status?: string;
+    };
 
     status = data.status_code ?? "ERROR";
+    detail = data.status ?? status;
   }
 
-  return status;
+  // El detalle explica por qué Instagram rechazó el archivo.
+  return status === "ERROR" ? detail : status;
+}
+
+const VIDEO_NAME = /^[a-z0-9-]+\.mp4$/;
+
+async function signLinks(
+  workspaceId: string,
+  links: { download: string[]; upload: string[] }
+) {
+  const sign = async (route: string, body: unknown) => {
+    const response = await fetch(
+      `${SUPABASE_URL}/storage/v1/object/${route}`,
+      { method: "POST", headers, body: JSON.stringify(body) }
+    );
+    const data = await response.json() as {
+      signedURL?: string;
+      url?: string;
+    };
+    const path = data.signedURL ?? data.url;
+
+    return path
+      ? `${SUPABASE_URL}/storage/v1${path}`
+      : null;
+  };
+
+  return {
+    download: await Promise.all(
+      links.download.map((name) =>
+        sign(`sign/media/${workspaceId}/metricool/${name}`, {
+          expiresIn: 1800,
+        })
+      )
+    ),
+    upload: await Promise.all(
+      links.upload.map((name) =>
+        VIDEO_NAME.test(name)
+          ? sign(
+              `upload/sign/media/${workspaceId}/historias/${name}`,
+              {}
+            )
+          : null
+      )
+    ),
+  };
+}
+
+async function registerMedia(
+  workspaceId: string,
+  path: string,
+  type: string,
+  size: number
+) {
+  const existing = await (
+    await fetch(
+      `${SUPABASE_URL}/rest/v1/media?file_path=eq.${path}&select=id`,
+      { headers }
+    )
+  ).json() as Array<{ id: string }>;
+
+  if (existing[0]) return existing[0].id;
+
+  const inserted = await fetch(
+    `${SUPABASE_URL}/rest/v1/media`,
+    {
+      method: "POST",
+      headers: { ...headers, Prefer: "return=representation" },
+      body: JSON.stringify({
+        workspace_id: workspaceId,
+        file_name: path.split("/").pop(),
+        file_path: path,
+        file_type: type.startsWith("video") ? "video" : "image",
+        mime_type: type,
+        file_size: size,
+      }),
+    }
+  );
+
+  if (!inserted.ok) throw new Error(await inserted.text());
+
+  return (await inserted.json())[0].id as string;
 }
 
 Deno.serve(async (request) => {
@@ -131,12 +217,49 @@ Deno.serve(async (request) => {
     return reply({ error: "No autorizado." }, 401);
   }
 
-  const { url, workspaceId, check } =
+  const { url, workspaceId, check, prepare, uploaded } =
     await request.json() as {
       url: string;
       workspaceId: string;
       check?: boolean;
+      prepare?: { download: string[]; upload: string[] };
+      uploaded?: string;
     };
+
+  // Enlaces temporales para convertir fotos en video fuera de aquí.
+  if (prepare) {
+    return reply(await signLinks(workspaceId, prepare));
+  }
+
+  // Registra un video ya subido con uno de esos enlaces.
+  if (uploaded) {
+    if (!VIDEO_NAME.test(uploaded)) {
+      return reply({ error: "Archivo no admitido." }, 400);
+    }
+
+    const path = `${workspaceId}/historias/${uploaded}`;
+    const stored = await fetch(
+      `${SUPABASE_URL}/storage/v1/object/media/${path}`,
+      { method: "HEAD", headers }
+    );
+
+    if (!stored.ok) {
+      return reply({ error: "El archivo no está subido." }, 404);
+    }
+
+    return reply({
+      mediaId: await registerMedia(
+        workspaceId,
+        path,
+        "video/mp4",
+        Number(stored.headers.get("content-length") ?? 0)
+      ),
+      instagram: check
+        ? await checkWithInstagram(workspaceId, path, true)
+        : null,
+    });
+  }
+
   const name = url.split("/").pop() ?? "";
   const type = TYPES[name.split(".").pop() ?? ""];
 
@@ -170,43 +293,12 @@ Deno.serve(async (request) => {
     return reply({ error: await upload.text() }, 502);
   }
 
-  const existing = await (
-    await fetch(
-      `${SUPABASE_URL}/rest/v1/media?file_path=eq.${path}&select=id`,
-      { headers }
-    )
-  ).json() as Array<{ id: string }>;
-  let mediaId = existing[0]?.id;
-
-  if (!mediaId) {
-    const inserted = await fetch(
-      `${SUPABASE_URL}/rest/v1/media`,
-      {
-        method: "POST",
-        headers: {
-          ...headers,
-          Prefer: "return=representation",
-        },
-        body: JSON.stringify({
-          workspace_id: workspaceId,
-          file_name: name,
-          file_path: path,
-          file_type: isVideo ? "video" : "image",
-          mime_type: type,
-          file_size: bytes.byteLength,
-        }),
-      }
-    );
-
-    if (!inserted.ok) {
-      return reply(
-        { error: await inserted.text() },
-        502
-      );
-    }
-
-    mediaId = (await inserted.json())[0].id;
-  }
+  const mediaId = await registerMedia(
+    workspaceId,
+    path,
+    type,
+    bytes.byteLength
+  );
 
   return reply({
     mediaId,
