@@ -54,12 +54,14 @@ const statusLabels: Record<PostStatus, string> = {
   draft: "Borrador",
   scheduled: "Programada",
   published: "Publicada",
+  failed: "Falló",
 };
 
 const statusStyles: Record<PostStatus, string> = {
   draft: "bg-muted text-muted-foreground",
   scheduled: "bg-warning/20 text-warning-foreground",
   published: "bg-success/15 text-success",
+  failed: "bg-destructive/15 text-destructive",
 };
 
 type PostFilter = "all" | PostStatus;
@@ -72,6 +74,7 @@ const postFilters: Array<{
   { value: "draft", label: "Borradores" },
   { value: "scheduled", label: "Programados" },
   { value: "published", label: "Publicados" },
+  { value: "failed", label: "Con fallos" },
 ];
 
 export default function PostsPage() {
@@ -350,10 +353,9 @@ export default function PostsPage() {
             : "Publicado en Instagram.",
       });
 
-      if (mediaType === "feed") {
-        await refresh();
-      }
     }
+
+    await refresh();
 
     setPublishing(null);
 
@@ -425,8 +427,9 @@ export default function PostsPage() {
         message: "Carrusel publicado en Instagram.",
       });
 
-      await refresh();
     }
+
+    await refresh();
 
     setPublishing(null);
     setCarouselPost(null);
@@ -678,10 +681,13 @@ export default function PostsPage() {
                 </CardContent>
 
                 <CardFooter className="flex-wrap justify-between gap-3">
-                  {post.status === "scheduled" ? (
+                  {post.status === "scheduled" ||
+                  post.status === "failed" ? (
                     <div className="flex flex-col gap-2">
                       <span className="text-sm text-muted-foreground">
-                        Programada para{" "}
+                        {post.status === "failed"
+                          ? "Estaba programada para"
+                          : "Programada para"}{" "}
                         <span className="font-medium text-foreground">
                           {post.scheduled_at
                             ? new Intl.DateTimeFormat(
@@ -697,7 +703,16 @@ export default function PostsPage() {
                         </span>
                       </span>
 
-                      {instagramConnected &&
+                      {post.publish_error && (
+                        <span className="text-xs text-destructive">
+                          {post.status === "failed"
+                            ? "No se publicó"
+                            : "Falló el último intento"}
+                          : {post.publish_error}
+                        </span>
+                      )}
+
+                      {post.status === "failed" ? null : instagramConnected &&
                       postPhoto ? (
                         <span className="text-xs text-muted-foreground">
                           Se publicará automáticamente en Instagram a esa hora.
@@ -740,7 +755,9 @@ export default function PostsPage() {
                             handleUnschedule(post.id)
                           }
                         >
-                          Cancelar programación
+                          {post.status === "failed"
+                            ? "Volver a borrador"
+                            : "Cancelar programación"}
                         </Button>
                       </div>
                     </div>
@@ -794,6 +811,7 @@ export default function PostsPage() {
                   <div className="flex flex-wrap gap-2">
                     {instagramConnected &&
                       post.platform === "instagram" &&
+                      post.format !== "story" &&
                       postPhoto &&
                       post.status !== "published" && (
                         <Button
@@ -816,6 +834,8 @@ export default function PostsPage() {
 
                     {instagramConnected &&
                       post.platform === "instagram" &&
+                      (post.format !== "story" ||
+                        post.status !== "published") &&
                       postPhoto && (
                         <Button
                           variant="outline"
@@ -838,6 +858,7 @@ export default function PostsPage() {
 
                     {instagramConnected &&
                       post.platform === "instagram" &&
+                      post.format !== "story" &&
                       post.status !== "published" && (
                         <Button
                           variant="outline"
@@ -890,7 +911,8 @@ export default function PostsPage() {
                         : "Duplicar"}
                     </Button>
 
-                    {post.status === "draft" && (
+                    {(post.status === "draft" ||
+                      post.status === "failed") && (
                       <>
                       <Button
                         variant="outline"

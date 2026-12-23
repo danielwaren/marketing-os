@@ -3,11 +3,15 @@ import {
   getConnection,
   isVideoPath,
   markPostPublished,
+  noActiveAttemptFilter,
+  patchPost,
   publishImagePost,
   publishVideoStory,
   refreshExpiringTokens,
   restHeaders,
   SUPABASE_URL,
+  UNCONFIRMED_MESSAGE,
+  UnconfirmedPublishError,
 } from "../_shared/instagram.ts";
 
 declare const Deno: {
@@ -56,6 +60,9 @@ interface DuePostRow {
   workspace_id: string;
   content: string;
   scheduled_at: string;
+  publish_attempts: number;
+  publish_started_at: string | null;
+  publish_error: string | null;
   format: "post" | "story" | null;
   menu: {
     media: { file_path: string } | null;
@@ -76,8 +83,9 @@ async function getDuePosts() {
   );
   url.searchParams.set(
     "select",
-    "id,workspace_id,content,scheduled_at,format,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
+    "id,workspace_id,content,scheduled_at,publish_attempts,publish_started_at,publish_error,format,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
   );
+  url.searchParams.set("or", noActiveAttemptFilter());
   url.searchParams.set("order", "scheduled_at.asc");
   url.searchParams.set("limit", "20");
 
@@ -85,48 +93,164 @@ async function getDuePosts() {
     headers: restHeaders(),
   });
 
+  if (!response.ok) {
+    throw new Error(
+      `No fue posible leer lo programado: ${await response.text()}`
+    );
+  }
+
   return (await response.json()) as DuePostRow[];
 }
 
-const RETRY_MINUTES = 10;
+const MAX_ATTEMPTS = 3;
+const MAX_DELAY_MINUTES = 60;
 
-// Reserva la publicación antes de enviarla a Instagram. El cron corre
-// cada minuto y un video puede tardar más que eso: sin la reserva, la
-// siguiente ejecución la publicaría otra vez. Si falla, se reintenta
-// cuando vence la reserva.
+// La función se corta a los 150 segundos y un video puede tardar 100:
+// pasado este tiempo, lo que quede lo toma la ejecución siguiente.
+const START_LIMIT_MS = 40 * 1000;
+
+// Reserva la publicación antes de enviarla a Instagram, para que otra
+// ejecución del cron o un clic en la app no la publiquen a la vez.
 async function claimPost(post: DuePostRow) {
-  const url = new URL(
-    `${SUPABASE_URL}/rest/v1/posts`
+  return patchPost(
+    post.id,
+    {
+      publish_started_at: new Date().toISOString(),
+      publish_attempts: post.publish_attempts + 1,
+      publish_error: null,
+    },
+    {
+      status: "eq.scheduled",
+      scheduled_at: `eq.${post.scheduled_at}`,
+      publish_attempts: `eq.${post.publish_attempts}`,
+      or: noActiveAttemptFilter(),
+    }
   );
+}
 
-  url.searchParams.set("id", `eq.${post.id}`);
-  url.searchParams.set("status", "eq.scheduled");
-  url.searchParams.set(
-    "scheduled_at",
-    `eq.${post.scheduled_at}`
+async function failPost(
+  post: DuePostRow,
+  reason: string
+) {
+  await patchPost(
+    post.id,
+    { status: "failed", publish_error: reason },
+    {
+      status: "eq.scheduled",
+      scheduled_at: `eq.${post.scheduled_at}`,
+    }
   );
-  url.searchParams.set("select", "id");
+}
 
-  const response = await fetch(url, {
-    method: "PATCH",
-    headers: restHeaders({
-      Prefer: "return=representation",
-    }),
-    body: JSON.stringify({
-      scheduled_at: new Date(
-        Date.now() + RETRY_MINUTES * 60 * 1000
-      ).toISOString(),
-    }),
-  });
-
-  if (!response.ok) {
-    return false;
+// Motivos por los que no sirve intentarlo (o volver a intentarlo).
+function getBlockingReason(
+  post: DuePostRow,
+  filePath: string | undefined
+) {
+  if (post.publish_started_at && !post.publish_error) {
+    return UNCONFIRMED_MESSAGE;
   }
 
-  const rows =
-    await response.json() as Array<{ id: string }>;
+  const delay =
+    Date.now() - new Date(post.scheduled_at).getTime();
 
-  return rows.length === 1;
+  if (delay > MAX_DELAY_MINUTES * 60 * 1000) {
+    return post.publish_error ??
+      "Pasó más de una hora de lo programado, así que no se publicó.";
+  }
+
+  if (!filePath) {
+    return "No tiene foto ni video.";
+  }
+
+  if (isVideoPath(filePath) && post.format !== "story") {
+    return "Por ahora los videos solo se pueden publicar como historia.";
+  }
+
+  return null;
+}
+
+// Devuelve null si publicó, el motivo si no pudo, o undefined si otra
+// ejecución ya la tenía reservada.
+async function processPost(
+  post: DuePostRow
+): Promise<string | null | undefined> {
+  // Misma precedencia que instagram-publish: gana la foto propia del
+  // post, porque el texto lo escribió la IA analizando ESA foto.
+  const filePath =
+    post.media?.file_path ??
+    post.menu?.media?.file_path;
+  const blockingReason = getBlockingReason(
+    post,
+    filePath
+  );
+
+  if (blockingReason || !filePath) {
+    const reason =
+      blockingReason ?? "No tiene foto ni video.";
+
+    await failPost(post, reason);
+    return reason;
+  }
+
+  if (!(await claimPost(post))) {
+    return undefined;
+  }
+
+  try {
+    const connection = await getConnection(
+      post.workspace_id
+    );
+
+    if (!connection) {
+      throw new Error("Instagram no está conectado.");
+    }
+
+    const mediaUrl = await createSignedImageUrl(
+      filePath
+    );
+
+    if (isVideoPath(filePath)) {
+      await publishVideoStory({
+        igUserId: connection.ig_user_id,
+        accessToken: connection.access_token,
+        videoUrl: mediaUrl,
+      });
+    } else {
+      await publishImagePost({
+        igUserId: connection.ig_user_id,
+        accessToken: connection.access_token,
+        imageUrl: mediaUrl,
+        caption: post.content,
+        mediaType:
+          post.format === "story"
+            ? "stories"
+            : undefined,
+      });
+    }
+
+    await markPostPublished(post.id);
+
+    return null;
+  } catch (error) {
+    const reason =
+      error instanceof Error
+        ? error.message
+        : "Error desconocido.";
+
+    if (
+      error instanceof UnconfirmedPublishError ||
+      post.publish_attempts + 1 >= MAX_ATTEMPTS
+    ) {
+      await failPost(post, reason);
+    } else {
+      await patchPost(post.id, {
+        publish_error: reason,
+      });
+    }
+
+    return reason;
+  }
 }
 
 Deno.serve(async (request) => {
@@ -148,6 +272,8 @@ Deno.serve(async (request) => {
     );
   }
 
+  const startedAt = Date.now();
+
   // Una vez por hora basta para renovar tokens por vencer.
   const tokens =
     new Date().getUTCMinutes() === 0
@@ -162,79 +288,21 @@ Deno.serve(async (request) => {
   }> = [];
 
   for (const post of duePosts) {
-    // Misma precedencia que instagram-publish: gana la foto propia del
-    // post, porque el texto lo escribió la IA analizando ESA foto.
-    const filePath =
-      post.media?.file_path ??
-      post.menu?.media?.file_path;
-
-    if (!filePath) {
-      results.push({
-        postId: post.id,
-        published: false,
-        error: "sin_fotografia",
-      });
-      continue;
+    if (Date.now() - startedAt > START_LIMIT_MS) {
+      break;
     }
 
-    const connection = await getConnection(
-      post.workspace_id
-    );
-
-    if (!connection) {
-      results.push({
-        postId: post.id,
-        published: false,
-        error: "sin_conexion",
-      });
-      continue;
-    }
-
-    const isVideo = isVideoPath(filePath);
-
-    if (isVideo && post.format !== "story") {
-      results.push({
-        postId: post.id,
-        published: false,
-        error: "video_solo_en_historias",
-      });
-      continue;
-    }
-
-    if (!(await claimPost(post))) {
-      continue;
-    }
-
+    // Un problema con una publicación no debe frenar a las demás.
     try {
-      const mediaUrl = await createSignedImageUrl(
-        filePath
-      );
+      const error = await processPost(post);
 
-      if (isVideo) {
-        await publishVideoStory({
-          igUserId: connection.ig_user_id,
-          accessToken: connection.access_token,
-          videoUrl: mediaUrl,
-        });
-      } else {
-        await publishImagePost({
-          igUserId: connection.ig_user_id,
-          accessToken: connection.access_token,
-          imageUrl: mediaUrl,
-          caption: post.content,
-          mediaType:
-            post.format === "story"
-              ? "stories"
-              : undefined,
+      if (error !== undefined) {
+        results.push({
+          postId: post.id,
+          published: error === null,
+          ...(error ? { error } : {}),
         });
       }
-
-      await markPostPublished(post.id);
-
-      results.push({
-        postId: post.id,
-        published: true,
-      });
     } catch (error) {
       results.push({
         postId: post.id,

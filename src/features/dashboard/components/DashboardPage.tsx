@@ -5,6 +5,12 @@ import {
   UtensilsCrossed,
 } from "lucide-react";
 
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
+
 import { DashboardHeader } from "./DashboardHeader";
 import { DashboardCard } from "./DashboardCard";
 import { AIUsageCard } from "./AIUsageCard";
@@ -65,6 +71,9 @@ export default function DashboardPage() {
   const scheduledCount = posts.filter(
     (post) => post.status === "scheduled"
   ).length;
+  const failedCount = posts.filter(
+    (post) => post.status === "failed"
+  ).length;
   const instagramConnected =
     instagramStatus?.connected ?? false;
 
@@ -76,6 +85,21 @@ export default function DashboardPage() {
       <DashboardHeader
         workspaceName={workspace.name}
       />
+
+      {failedCount > 0 && (
+        <Alert variant="destructive">
+          <AlertTitle>
+            {failedCount === 1
+              ? "Una publicación no salió"
+              : `${failedCount} publicaciones no salieron`}
+          </AlertTitle>
+          <AlertDescription>
+            <a href="/app/posts">
+              Ver el motivo en Publicaciones
+            </a>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {isFullyEmpty ? (
         <OnboardingChecklist

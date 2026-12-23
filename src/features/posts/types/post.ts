@@ -5,7 +5,8 @@ import type {
 export type PostStatus =
   | "draft"
   | "scheduled"
-  | "published";
+  | "published"
+  | "failed";
 
 export type Platform =
   | "instagram"
@@ -49,6 +50,8 @@ export interface Post {
   scheduled_at: string | null;
 
   published_at: string | null;
+
+  publish_error: string | null;
 
   created_at: string;
 

@@ -92,18 +92,78 @@ export async function getMedia(workspaceId: string) {
     });
 }
 
+export class MediaInUseError extends Error {}
+
+// Fecha de la próxima publicación programada que usa el archivo, sea
+// propio o heredado de la foto del menú del día.
+async function findScheduledUse(media: {
+  id: string;
+  workspace_id: string;
+}) {
+  const { data, error } = await supabase
+    .from("posts")
+    .select("scheduled_at, media_id, menu:menu_id (media_id)")
+    .eq("workspace_id", media.workspace_id)
+    .eq("status", "scheduled")
+    .order("scheduled_at")
+    .overrideTypes<
+      Array<{
+        scheduled_at: string;
+        media_id: string | null;
+        menu: { media_id: string | null } | null;
+      }>,
+      { merge: false }
+    >();
+
+  return {
+    scheduledAt: data?.find(
+      (post) =>
+        (post.media_id ?? post.menu?.media_id) === media.id
+    )?.scheduled_at,
+    error,
+  };
+}
+
 export async function deleteMedia(media: {
   id: string;
+  workspace_id: string;
   file_path: string;
-}) {
+}): Promise<{ error: Error | null }> {
+  const { scheduledAt, error: useError } =
+    await findScheduledUse(media);
+
+  if (useError) {
+    return { error: useError };
+  }
+
+  if (scheduledAt) {
+    const date = new Intl.DateTimeFormat("es-CL", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(scheduledAt));
+
+    return {
+      error: new MediaInUseError(
+        `Está programado para el ${date}. Cancela esa publicación antes de eliminarlo.`
+      ),
+    };
+  }
+
+  // Primero el registro: si falla, el archivo sigue disponible.
+  const { error } = await supabase
+    .from("media")
+    .delete()
+    .eq("id", media.id);
+
+  if (error) {
+    return { error };
+  }
+
   await supabase.storage
     .from("media")
     .remove([media.file_path]);
 
-  return await supabase
-    .from("media")
-    .delete()
-    .eq("id", media.id);
+  return { error: null };
 }
 
 export async function getSignedUrl(path: string) {
