@@ -339,9 +339,11 @@ Deno.serve(async (request) => {
 
       await markPostPublished(post.id);
     } else {
+      // Prioriza la foto adjunta directamente al post; si no hay,
+      // usa la foto del menú del día (compatibilidad con posts antiguos).
       const filePath =
-        post.menu?.media?.file_path ??
-        post.media?.file_path;
+        post.media?.file_path ??
+        post.menu?.media?.file_path;
 
       if (!filePath) {
         return jsonResponse(

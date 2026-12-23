@@ -162,9 +162,11 @@ Deno.serve(async (request) => {
   }> = [];
 
   for (const post of duePosts) {
+    // Misma precedencia que instagram-publish: gana la foto propia del
+    // post, porque el texto lo escribió la IA analizando ESA foto.
     const filePath =
-      post.menu?.media?.file_path ??
-      post.media?.file_path;
+      post.media?.file_path ??
+      post.menu?.media?.file_path;
 
     if (!filePath) {
       results.push({
