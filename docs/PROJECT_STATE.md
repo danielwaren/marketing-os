@@ -22,14 +22,6 @@ Módulo en curso:
 
 pg_cron + pg_net programan el job `publish-scheduled-instagram` cada minuto (`* * * * *`), que llama a la Edge Function publish-scheduled (verify_jwt=false, protegida por un secreto en Vault `ig_cron_secret` verificado con la función public.verify_ig_cron_secret). Publica los posts scheduled+instagram vencidos y los marca como published. Para pausar/reactivar: `select cron.unschedule('publish-scheduled-instagram')` / volver a `cron.schedule(...)`. Cada intento reserva el post (`publish_started_at`), así el cron y la app no publican lo mismo a la vez. Hace hasta 3 intentos, separados por 10 minutos, y no publica con más de una hora de atraso: en esos casos el post queda en `failed` con el motivo en `publish_error`. Si un intento se corta sin respuesta clara de Instagram, tampoco reintenta, para no publicar dos veces. El job `clean-cron-history` borra a diario el historial de más de 3 días.
 
-## Conector para Claude y Duet (MCP)
-
-Edge Function `mcp` (verify_jwt=false: valida ella misma la sesión y responde 401 con los datos de OAuth). Dirección del conector: `https://zncvpjmhaiaaoxdsrhxa.supabase.co/functions/v1/mcp`. La persona entra con su cuenta mediante el servidor OAuth 2.1 de Supabase Auth y autoriza en `/oauth/consent`; cada llamada usa su sesión y las reglas RLS, nunca la clave de servicio.
-
-Acciones: ver_calendario, ver_archivos, subir_archivo (solo exportaciones de Canva, JPG o MP4), crear_borrador, programar y quitar_del_calendario. No hay acción para publicar al instante ni para borrar. `programar` parte siempre de un borrador, rechaza repetidas, y está marcada para que Claude pida permiso; esa aprobación la controla Claude, no el servidor.
-
-Configuración en Supabase > Authentication: URL Configuration > Site URL `https://marketing-os-n1gi.vercel.app`; OAuth Server activado, Authorization Path `/oauth/consent` y Dynamic Client Registration activado.
-
 ## Despliegue
 
 Repo GitHub: https://github.com/danielwaren/marketing-os

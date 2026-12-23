@@ -12,6 +12,3 @@ verify_jwt = false
 
 [functions.import-story]
 verify_jwt = false
-
-[functions.mcp]
-verify_jwt = false
