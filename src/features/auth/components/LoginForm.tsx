@@ -25,6 +25,15 @@ function translateLoginError(message: string) {
   return "No fue posible iniciar sesión. Intenta de nuevo en unos minutos.";
 }
 
+// Solo vuelve a la pantalla de conexión, nunca a una dirección externa.
+function getNextPath() {
+  const next = new URLSearchParams(
+    window.location.search
+  ).get("next");
+
+  return next?.startsWith("/oauth/consent?") ? next : "/app";
+}
+
 export function LoginForm() {
   const [loginError, setLoginError] =
     useState<string | null>(null);
@@ -47,7 +56,7 @@ export function LoginForm() {
       return;
     }
 
-    window.location.href = "/app";
+    window.location.href = getNextPath();
   }
 
   return (
