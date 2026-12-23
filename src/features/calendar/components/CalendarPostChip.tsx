@@ -8,6 +8,7 @@ const statusDotStyles: Record<PostStatus, string> = {
   draft: "bg-muted-foreground/40",
   scheduled: "bg-warning",
   published: "bg-success",
+  failed: "bg-destructive",
 };
 
 interface Props {
@@ -26,7 +27,9 @@ export function CalendarPostChip({
   onReschedule,
 }: Props) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const canReschedule = post.status === "scheduled";
+  const canReschedule =
+    post.status === "scheduled" ||
+    post.status === "failed";
 
   return (
     <div className="space-y-1">

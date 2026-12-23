@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 
 import type { Media } from "../types/media";
-import { getSignedUrl } from "../services/media.service";
+import {
+  getSignedUrl,
+  MediaInUseError,
+} from "../services/media.service";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -55,7 +58,9 @@ export function MediaCard({ media, onDelete }: Props) {
     if (error) {
       setDeleting(false);
       setDeleteError(
-        "No fue posible eliminar el archivo. Intenta de nuevo."
+        error instanceof MediaInUseError
+          ? error.message
+          : "No fue posible eliminar el archivo. Intenta de nuevo."
       );
     }
   }

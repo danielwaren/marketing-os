@@ -4,11 +4,14 @@ import {
   getConnection,
   isVideoPath,
   markPostPublished,
+  noActiveAttemptFilter,
+  patchPost,
   publishCarousel,
   publishImagePost,
   publishVideoStory,
   restHeaders,
   SUPABASE_URL,
+  UnconfirmedPublishError,
 } from "../_shared/instagram.ts";
 
 declare const Deno: {
@@ -86,6 +89,7 @@ interface PostRow {
   content: string;
   platform: string;
   status: string;
+  format: "post" | "story" | null;
   menu: {
     media: { file_path: string } | null;
   } | null;
@@ -134,7 +138,7 @@ async function getOwnedPost(
   );
   postUrl.searchParams.set(
     "select",
-    "id,content,platform,status,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
+    "id,content,platform,status,format,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
   );
 
   const postResponse = await fetch(postUrl, {
@@ -305,6 +309,53 @@ Deno.serve(async (request) => {
     );
   }
 
+  // Compartir en historias una publicación del feed es un extra: no la da
+  // por publicada. En los demás casos sí, y se reserva para que el cron o
+  // un doble clic no la publiquen otra vez.
+  const completesPost =
+    mediaType !== "stories" || post.format === "story";
+
+  if (completesPost) {
+    if (post.status === "published") {
+      return jsonResponse(
+        { error: "Esta publicación ya salió en Instagram." },
+        409
+      );
+    }
+
+    const claimed = await patchPost(
+      post.id,
+      {
+        publish_started_at: new Date().toISOString(),
+        publish_error: null,
+      },
+      {
+        status: `eq.${post.status}`,
+        or: noActiveAttemptFilter(),
+      }
+    ).catch(() => false);
+
+    if (!claimed) {
+      return jsonResponse(
+        {
+          error:
+            "Esta publicación ya se está enviando. Espera unos minutos y actualiza la página.",
+        },
+        409
+      );
+    }
+  }
+
+  // Suelta la reserva: lo programado sigue en pie para su hora.
+  async function release(reason: string) {
+    if (!completesPost || !post) return;
+
+    await patchPost(post.id, {
+      publish_started_at: null,
+      publish_error: reason,
+    }).catch(() => false);
+  }
+
   try {
     let mediaId: string;
 
@@ -315,6 +366,10 @@ Deno.serve(async (request) => {
       );
 
       if (!paths) {
+        await release(
+          "Alguna imagen del carrusel no existe."
+        );
+
         return jsonResponse(
           {
             error:
@@ -336,14 +391,16 @@ Deno.serve(async (request) => {
         imageUrls,
         caption: post.content,
       });
-
-      await markPostPublished(post.id);
     } else {
+      // Prioriza la foto adjunta directamente al post; si no hay,
+      // usa la foto del menú del día (compatibilidad con posts antiguos).
       const filePath =
-        post.menu?.media?.file_path ??
-        post.media?.file_path;
+        post.media?.file_path ??
+        post.menu?.media?.file_path;
 
       if (!filePath) {
+        await release("No tiene foto ni video.");
+
         return jsonResponse(
           {
             error:
@@ -356,6 +413,10 @@ Deno.serve(async (request) => {
       const isVideo = isVideoPath(filePath);
 
       if (isVideo && mediaType !== "stories") {
+        await release(
+          "Por ahora los videos solo se pueden publicar como historia."
+        );
+
         return jsonResponse(
           {
             error:
@@ -382,17 +443,17 @@ Deno.serve(async (request) => {
             caption: post.content,
             mediaType,
           });
-
-      // Las historias son efímeras: no cambian el estado del post.
-      if (mediaType === "feed") {
-        await markPostPublished(post.id);
-      }
     }
 
+    if (completesPost) {
+      await markPostPublished(post.id);
+    }
+
+    // Ya se publicó: si falla el enlace, no es un error de publicación.
     const permalink = await fetchPermalink(
       mediaId,
       connection.access_token
-    );
+    ).catch(() => null);
 
     return jsonResponse({
       published: true,
@@ -401,6 +462,21 @@ Deno.serve(async (request) => {
       permalink,
     });
   } catch (error) {
+    if (error instanceof UnconfirmedPublishError) {
+      if (completesPost) {
+        await patchPost(post.id, {
+          status: "failed",
+          publish_error: error.message,
+        }).catch(() => false);
+      }
+    } else {
+      await release(
+        error instanceof Error
+          ? error.message
+          : "Error desconocido."
+      );
+    }
+
     return jsonResponse(
       {
         error:

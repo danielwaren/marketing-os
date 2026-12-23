@@ -58,6 +58,14 @@ export async function updatePost(
     .from("posts")
     .update({
       ...post,
+      // Al programar de nuevo, los intentos anteriores ya no cuentan.
+      ...(post.status === "scheduled"
+        ? {
+            publish_attempts: 0,
+            publish_started_at: null,
+            publish_error: null,
+          }
+        : {}),
       updated_at: new Date().toISOString(),
     })
     .eq("id", id)

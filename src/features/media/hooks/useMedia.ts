@@ -71,6 +71,7 @@ export function useMedia() {
     remove: async (item: Media) => {
       const { error } = await deleteMedia({
         id: item.id,
+        workspace_id: item.workspace_id,
         file_path: item.file_path,
       });
 

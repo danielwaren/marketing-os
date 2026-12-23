@@ -105,6 +105,55 @@ async function graphPost(
   return data.id;
 }
 
+// Instagram pudo haber publicado aunque la respuesta no llegara: reintentar
+// arriesga una publicación doble, así que alguien debe revisar la cuenta.
+export class UnconfirmedPublishError extends Error {}
+
+export const UNCONFIRMED_MESSAGE =
+  "No se pudo confirmar si salió en Instagram. Revisa la cuenta antes de volver a programarla.";
+
+async function publishContainer(
+  igUserId: string,
+  containerId: string,
+  accessToken: string
+) {
+  let response: Response;
+  let data: GraphIdResponse;
+
+  try {
+    response = await fetch(
+      `${GRAPH_BASE}/${igUserId}/media_publish`,
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          creation_id: containerId,
+          access_token: accessToken,
+        }),
+      }
+    );
+    data = await response.json() as GraphIdResponse;
+  } catch {
+    throw new UnconfirmedPublishError(
+      UNCONFIRMED_MESSAGE
+    );
+  }
+
+  if (response.ok && data.id) {
+    return data.id;
+  }
+
+  if (response.ok || response.status >= 500) {
+    throw new UnconfirmedPublishError(
+      UNCONFIRMED_MESSAGE
+    );
+  }
+
+  throw new Error(
+    data.error?.message ||
+      "Instagram rechazó la solicitud."
+  );
+}
+
 async function waitForContainerReady(
   containerId: string,
   accessToken: string,
@@ -389,12 +438,10 @@ export async function publishVideoStory(options: {
     50
   );
 
-  return graphPost(
-    `${options.igUserId}/media_publish`,
-    {
-      creation_id: containerId,
-      access_token: options.accessToken,
-    }
+  return publishContainer(
+    options.igUserId,
+    containerId,
+    options.accessToken
   );
 }
 
@@ -537,12 +584,10 @@ export async function publishImagePost(options: {
     options.accessToken
   );
 
-  return graphPost(
-    `${options.igUserId}/media_publish`,
-    {
-      creation_id: containerId,
-      access_token: options.accessToken,
-    }
+  return publishContainer(
+    options.igUserId,
+    containerId,
+    options.accessToken
   );
 }
 
@@ -582,34 +627,92 @@ export async function publishCarousel(options: {
     options.accessToken
   );
 
-  return graphPost(
-    `${options.igUserId}/media_publish`,
-    {
-      creation_id: parentId,
-      access_token: options.accessToken,
-    }
+  return publishContainer(
+    options.igUserId,
+    parentId,
+    options.accessToken
   );
 }
 
-export async function markPostPublished(
-  postId: string
+// Minutos durante los que un intento en curso bloquea a los demás.
+export const RETRY_MINUTES = 10;
+
+// Cambia el post solo si cumple los filtros. Devuelve false si no había
+// ninguno que cambiar.
+export async function patchPost(
+  postId: string,
+  changes: Record<string, unknown>,
+  filters: Record<string, string> = {}
 ) {
   const url = new URL(
     `${SUPABASE_URL}/rest/v1/posts`
   );
 
   url.searchParams.set("id", `eq.${postId}`);
+  url.searchParams.set("select", "id");
 
-  const now = new Date().toISOString();
+  for (const [key, value] of Object.entries(filters)) {
+    url.searchParams.set(key, value);
+  }
 
-  await fetch(url, {
+  const response = await fetch(url, {
     method: "PATCH",
-    headers: restHeaders({ Prefer: "return=minimal" }),
+    headers: restHeaders({
+      Prefer: "return=representation",
+    }),
     body: JSON.stringify({
-      status: "published",
-      published_at: now,
-      scheduled_at: null,
-      updated_at: now,
+      ...changes,
+      updated_at: new Date().toISOString(),
     }),
   });
+
+  if (!response.ok) {
+    throw new Error(
+      "No fue posible actualizar la publicación."
+    );
+  }
+
+  const rows =
+    await response.json() as Array<{ id: string }>;
+
+  return rows.length === 1;
+}
+
+// Filtro de PostgREST: sin intento en curso, o con uno ya vencido.
+export function noActiveAttemptFilter() {
+  const limit = new Date(
+    Date.now() - RETRY_MINUTES * 60 * 1000
+  ).toISOString();
+
+  return `(publish_started_at.is.null,publish_started_at.lt.${limit})`;
+}
+
+export async function markPostPublished(
+  postId: string
+) {
+  const now = new Date().toISOString();
+
+  // Ya salió en Instagram: vale la pena insistir para dejarlo registrado.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await patchPost(postId, {
+        status: "published",
+        published_at: now,
+        scheduled_at: null,
+        publish_error: null,
+        publish_started_at: null,
+      });
+      return;
+    } catch {
+      if (attempt === 3) {
+        throw new UnconfirmedPublishError(
+          "Salió en Instagram, pero no se pudo guardar aquí. No la vuelvas a publicar."
+        );
+      }
+
+      await new Promise((resolve) =>
+        setTimeout(resolve, 1000)
+      );
+    }
+  }
 }
