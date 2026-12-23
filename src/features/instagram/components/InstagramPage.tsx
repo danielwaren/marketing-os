@@ -47,6 +47,12 @@ export default function InstagramPage() {
     await disconnect();
   }
 
+  const tokenExpired = Boolean(
+    status?.connected &&
+      status.tokenExpiresAt &&
+      new Date(status.tokenExpiresAt) <= new Date()
+  );
+
   if (loadingWorkspace || loading) {
     return <p>Cargando...</p>;
   }
@@ -70,9 +76,11 @@ export default function InstagramPage() {
       <Card>
         <CardHeader>
           <CardTitle>
-            {status?.connected
-              ? "Cuenta conectada"
-              : "Sin conexión"}
+            {tokenExpired
+              ? "Permiso vencido"
+              : status?.connected
+                ? "Cuenta conectada"
+                : "Sin conexión"}
           </CardTitle>
         </CardHeader>
 
@@ -96,15 +104,40 @@ export default function InstagramPage() {
                 </p>
               )}
 
-              <Button
-                variant="destructive"
-                disabled={connecting}
-                onClick={handleDisconnect}
-              >
-                {connecting
-                  ? "Desconectando..."
-                  : "Desconectar"}
-              </Button>
+              {tokenExpired && (
+                <Alert variant="destructive">
+                  <AlertTitle>
+                    El permiso de Instagram venció
+                  </AlertTitle>
+                  <AlertDescription>
+                    Nada se publicará hasta que vuelvas a
+                    conectar la cuenta.
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {tokenExpired && (
+                  <Button
+                    disabled={connecting}
+                    onClick={connect}
+                  >
+                    {connecting
+                      ? "Conectando..."
+                      : "Volver a conectar"}
+                  </Button>
+                )}
+
+                <Button
+                  variant="destructive"
+                  disabled={connecting}
+                  onClick={handleDisconnect}
+                >
+                  {connecting
+                    ? "Desconectando..."
+                    : "Desconectar"}
+                </Button>
+              </div>
             </>
           ) : (
             <>

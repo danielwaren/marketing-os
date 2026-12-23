@@ -1,8 +1,11 @@
 import {
   createSignedImageUrl,
   getConnection,
+  isVideoPath,
   markPostPublished,
   publishImagePost,
+  publishVideoStory,
+  refreshExpiringTokens,
   restHeaders,
   SUPABASE_URL,
 } from "../_shared/instagram.ts";
@@ -52,6 +55,7 @@ interface DuePostRow {
   id: string;
   workspace_id: string;
   content: string;
+  scheduled_at: string;
   format: "post" | "story" | null;
   menu: {
     media: { file_path: string } | null;
@@ -72,7 +76,7 @@ async function getDuePosts() {
   );
   url.searchParams.set(
     "select",
-    "id,workspace_id,content,format,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
+    "id,workspace_id,content,scheduled_at,format,menu:menu_id(media:media_id(file_path)),media:media_id(file_path)"
   );
   url.searchParams.set("order", "scheduled_at.asc");
   url.searchParams.set("limit", "20");
@@ -82,6 +86,47 @@ async function getDuePosts() {
   });
 
   return (await response.json()) as DuePostRow[];
+}
+
+const RETRY_MINUTES = 10;
+
+// Reserva la publicación antes de enviarla a Instagram. El cron corre
+// cada minuto y un video puede tardar más que eso: sin la reserva, la
+// siguiente ejecución la publicaría otra vez. Si falla, se reintenta
+// cuando vence la reserva.
+async function claimPost(post: DuePostRow) {
+  const url = new URL(
+    `${SUPABASE_URL}/rest/v1/posts`
+  );
+
+  url.searchParams.set("id", `eq.${post.id}`);
+  url.searchParams.set("status", "eq.scheduled");
+  url.searchParams.set(
+    "scheduled_at",
+    `eq.${post.scheduled_at}`
+  );
+  url.searchParams.set("select", "id");
+
+  const response = await fetch(url, {
+    method: "PATCH",
+    headers: restHeaders({
+      Prefer: "return=representation",
+    }),
+    body: JSON.stringify({
+      scheduled_at: new Date(
+        Date.now() + RETRY_MINUTES * 60 * 1000
+      ).toISOString(),
+    }),
+  });
+
+  if (!response.ok) {
+    return false;
+  }
+
+  const rows =
+    await response.json() as Array<{ id: string }>;
+
+  return rows.length === 1;
 }
 
 Deno.serve(async (request) => {
@@ -102,6 +147,12 @@ Deno.serve(async (request) => {
       401
     );
   }
+
+  // Una vez por hora basta para renovar tokens por vencer.
+  const tokens =
+    new Date().getUTCMinutes() === 0
+      ? await refreshExpiringTokens()
+      : null;
 
   const duePosts = await getDuePosts();
   const results: Array<{
@@ -137,21 +188,44 @@ Deno.serve(async (request) => {
       continue;
     }
 
+    const isVideo = isVideoPath(filePath);
+
+    if (isVideo && post.format !== "story") {
+      results.push({
+        postId: post.id,
+        published: false,
+        error: "video_solo_en_historias",
+      });
+      continue;
+    }
+
+    if (!(await claimPost(post))) {
+      continue;
+    }
+
     try {
-      const imageUrl = await createSignedImageUrl(
+      const mediaUrl = await createSignedImageUrl(
         filePath
       );
 
-      await publishImagePost({
-        igUserId: connection.ig_user_id,
-        accessToken: connection.access_token,
-        imageUrl,
-        caption: post.content,
-        mediaType:
-          post.format === "story"
-            ? "stories"
-            : undefined,
-      });
+      if (isVideo) {
+        await publishVideoStory({
+          igUserId: connection.ig_user_id,
+          accessToken: connection.access_token,
+          videoUrl: mediaUrl,
+        });
+      } else {
+        await publishImagePost({
+          igUserId: connection.ig_user_id,
+          accessToken: connection.access_token,
+          imageUrl: mediaUrl,
+          caption: post.content,
+          mediaType:
+            post.format === "story"
+              ? "stories"
+              : undefined,
+        });
+      }
 
       await markPostPublished(post.id);
 
@@ -175,6 +249,7 @@ Deno.serve(async (request) => {
     processed: duePosts.length,
     published: results.filter((r) => r.published)
       .length,
+    tokens,
     results,
   });
 });
