@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/historia.ts": {
+      "maxDuration": 120,
+      "includeFiles": "{api/_historia/**,node_modules/ffmpeg-static/ffmpeg}"
+    }
+  }
+}
