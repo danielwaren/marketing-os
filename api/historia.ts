@@ -384,3 +384,37 @@ export async function POST(request: Request) {
     await rm(folder, { recursive: true, force: true });
   }
 }
+
+// Muestra para revisar una vista previa del repo (están protegidas por
+// Vercel). En producción no existe.
+export async function GET() {
+  if (process.env.VERCEL_ENV === "production") {
+    return new Response(null, { status: 404 });
+  }
+
+  const folder = await mkdtemp(join(tmpdir(), "historia-"));
+  const startedAt = Date.now();
+
+  try {
+    const { image, video } = await renderStory(folder, {
+      day: 0,
+      photo: null,
+      menu: {
+        starter: "Carbonada",
+        mainCourse: "Lomo de cerdo con puré",
+        dessert: "Panqueques con dulce de frutilla",
+        details: "13:00 a 16:00 · $11.000",
+        extras: "Incluye jugo y pan amasado recién horneado",
+        handle: "hostalmonchito",
+      },
+    });
+
+    return Response.json({
+      imageBytes: (await readFile(image)).length,
+      videoBytes: (await readFile(video)).length,
+      seconds: (Date.now() - startedAt) / 1000,
+    });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
